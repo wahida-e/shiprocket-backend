@@ -25,110 +25,6 @@ app.get('/test', (req, res) => {
   });
 });
 
-// Test Shiprocket order details
-app.get('/test-shiprocket-order/:orderId', async (req, res) => {
-  try {
-    const { orderId } = req.params;
-    console.log('=== TESTING SHIPROCKET ORDER ===');
-    console.log('Order ID:', orderId);
-    
-    const token = await getShiprocketToken();
-    console.log('Token obtained successfully');
-    
-    // Try to get order details
-    const response = await axios.get(
-      `${SHIPROCKET_BASE_URL}/external/orders/show`,
-      { 
-        headers: { Authorization: `Bearer ${token}` },
-        params: { order_id: orderId }
-      }
-    );
-    
-    console.log('Order details response:', JSON.stringify(response.data, null, 2));
-    
-    res.json({ 
-      success: true, 
-      data: response.data,
-      orderId: orderId
-    });
-  } catch (err) {
-    console.error('Test order error:', err.response?.data || err.message);
-    res.status(500).json({ 
-      success: false, 
-      error: err.response?.data?.message || err.message,
-      orderId: req.params.orderId
-    });
-  }
-});
-
-// Debug order ID formats
-app.get('/debug-order-id/:orderId', async (req, res) => {
-  try {
-    const { orderId } = req.params;
-    console.log('=== DEBUGGING ORDER ID FORMATS ===');
-    console.log('Original Order ID:', orderId);
-    
-    const token = await getShiprocketToken();
-    
-    // Test different order ID formats
-    const formats = [
-      orderId,
-      orderId.toString(),
-      orderId.replace(/^SR_/, ''),
-      orderId.replace(/^SR_/, 'ORDER_'),
-      parseInt(orderId) || orderId
-    ];
-    
-    const results = [];
-    
-    for (const format of formats) {
-      try {
-        console.log(`Testing format: ${format}`);
-        const response = await axios.get(
-          `${SHIPROCKET_BASE_URL}/external/orders/show`,
-          { 
-            headers: { Authorization: `Bearer ${token}` },
-            params: { order_id: format }
-          }
-        );
-        
-        if (response.data && response.data.data && response.data.data.length > 0) {
-          results.push({
-            format: format,
-            success: true,
-            order: response.data.data[0]
-          });
-        } else {
-          results.push({
-            format: format,
-            success: false,
-            error: 'No order found'
-          });
-        }
-      } catch (error) {
-        results.push({
-          format: format,
-          success: false,
-          error: error.response?.data?.message || error.message
-        });
-      }
-    }
-    
-    res.json({
-      originalOrderId: orderId,
-      testedFormats: results,
-      timestamp: new Date().toISOString()
-    });
-    
-  } catch (err) {
-    console.error('Debug error:', err);
-    res.status(500).json({ 
-      success: false, 
-      error: err.message,
-      timestamp: new Date().toISOString()
-    });
-  }
-});
 
 // Enhanced system status endpoint
 app.get('/system-status', async (req, res) => {
@@ -557,39 +453,49 @@ app.post('/create-razorpay-order', async (req, res) => {
   }
 });
 
-// Test Razorpay connection
-app.get('/test-razorpay', async (req, res) => {
-  try {
-    if (!razorpay) {
-      return res.json({ success: false, error: "Razorpay not initialized" });
-    }
-    
-    // Test Razorpay connection by fetching a payment (this will fail with invalid ID but shows connection works)
-    try {
-      await razorpay.payments.fetch('pay_test123');
-    } catch (error) {
-      // This is expected to fail, but it shows the connection is working
-      console.log('Razorpay connection test - expected error:', error.message);
-    }
-    
-    res.json({ 
-      success: true, 
-      message: "Razorpay connection working",
-      keyId: RAZORPAY_KEY_ID ? 'SET' : 'NOT SET',
-      keySecret: RAZORPAY_KEY_SECRET ? 'SET' : 'NOT SET'
-    });
-  } catch (error) {
-    res.json({ success: false, error: error.message });
-  }
-});
 
 app.post('/create-shipment', checkRateLimit, async (req, res) => {
   try {
-    console.log('=== SHIPROCKET BACKEND DEBUG ===');
+    console.log('=== CREATING SHIPROCKET ORDER ===');
     console.log('Request body:', JSON.stringify(req.body, null, 2));
-    console.log('Environment variables check:');
-    console.log('SHIPROCKET_EMAIL:', SHIPROCKET_EMAIL ? 'SET' : 'NOT SET');
-    console.log('SHIPROCKET_PASSWORD:', SHIPROCKET_PASSWORD ? 'SET' : 'NOT SET');
+    
+    // Validate required fields
+    const requiredFields = [
+      'order_id', 'billing_customer_name', 'billing_address', 
+      'billing_city', 'billing_pincode', 'billing_state', 
+      'billing_email', 'billing_phone', 'order_items'
+    ];
+    
+    const missingFields = requiredFields.filter(field => !req.body[field]);
+    if (missingFields.length > 0) {
+      return res.status(400).json({
+        success: false,
+        error: `Missing required fields: ${missingFields.join(', ')}`,
+        requiredFields: requiredFields
+      });
+    }
+    
+    // Set default pickup location if not provided or if it's invalid
+    if (!req.body.pickup_location || req.body.pickup_location === 'Primary') {
+      req.body.pickup_location = 'warehouse';
+    }
+    
+    // Set default order date if not provided
+    if (!req.body.order_date) {
+      req.body.order_date = new Date().toISOString().replace('T', ' ').substring(0, 19);
+    }
+    
+    // Set default payment method if not provided
+    if (!req.body.payment_method) {
+      req.body.payment_method = 'Prepaid';
+    }
+    
+    // Set default shipping_is_billing if not provided
+    if (req.body.shipping_is_billing === undefined) {
+      req.body.shipping_is_billing = true;
+    }
+    
+    console.log('Processed order data:', JSON.stringify(req.body, null, 2));
     
     const token = await getShiprocketToken();
     console.log('Token obtained successfully');
@@ -683,16 +589,35 @@ app.post('/create-shipment', checkRateLimit, async (req, res) => {
     console.error('Error status:', err.response?.status);
     console.error('Full error object:', err);
     
-    // Check if it's a pickup location error and provide available locations
+    // Enhanced error handling for pickup location errors
+    let errorMessage = err.response?.data?.message || err.message;
+    let errorDetails = {};
+    
+    // Check if it's a pickup location error
     if (err.response?.data?.data?.data) {
       const availableLocations = err.response.data.data.data.map(loc => `${loc.pickup_location} (ID: ${loc.id})`).join(', ');
-      res.status(500).json({ 
-        success: false, 
-        error: `${err.response?.data?.message || err.message}. Available locations: ${availableLocations}` 
-      });
-    } else {
-      res.status(500).json({ success: false, error: err.response?.data?.message || err.message });
+      errorMessage = `${errorMessage}. Available locations: ${availableLocations}`;
+      errorDetails.availableLocations = err.response.data.data.data;
     }
+    
+    // Check for specific error types
+    if (err.response?.data?.message?.includes('pickup location')) {
+      errorDetails.errorType = 'pickup_location';
+      errorDetails.suggestion = 'Use /pickup-locations endpoint to get valid pickup locations';
+    } else if (err.response?.data?.message?.includes('authentication')) {
+      errorDetails.errorType = 'authentication';
+      errorDetails.suggestion = 'Check Shiprocket credentials in .env file';
+    } else if (err.response?.data?.message?.includes('validation')) {
+      errorDetails.errorType = 'validation';
+      errorDetails.suggestion = 'Check all required fields are provided';
+    }
+    
+    res.status(500).json({ 
+      success: false, 
+      error: errorMessage,
+      details: errorDetails,
+      timestamp: new Date().toISOString()
+    });
   }
 });
 
@@ -741,6 +666,34 @@ app.get('/order-status/:orderId', async (req, res) => {
 });
 
 // Get latest order details including AWB number
+// Get pickup locations
+app.get('/pickup-locations', async (req, res) => {
+  try {
+    console.log('=== FETCHING PICKUP LOCATIONS ===');
+    const token = await getShiprocketToken();
+    
+    const response = await axios.get(
+      `${SHIPROCKET_BASE_URL}/external/settings/company/pickup`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    
+    console.log('Pickup locations response:', JSON.stringify(response.data, null, 2));
+    
+    res.json({ 
+      success: true, 
+      data: response.data,
+      message: 'Pickup locations retrieved successfully'
+    });
+  } catch (err) {
+    console.error('Pickup locations error:', err.response?.data || err.message);
+    res.status(500).json({ 
+      success: false, 
+      error: err.response?.data?.message || err.message
+    });
+  }
+});
+
+
 app.get('/order-details/:orderId', async (req, res) => {
   try {
     const token = await getShiprocketToken();
